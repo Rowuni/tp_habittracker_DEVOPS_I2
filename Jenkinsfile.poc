@@ -1,0 +1,149 @@
+pipeline {
+    agent {
+        docker {
+            label 'docker-agent'
+            image 'python:3.11-slim'
+            args '-u root'
+        }
+    }
+
+    environment {
+        APP_DIR     = 'poc-app'
+        TARGET_IP   = '192.168.56.12'
+        TARGET_USER = 'vagrant'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                echo "Depot recupere sur la branche ${env.BRANCH_NAME ?: 'main'}."
+            }
+        }
+
+        stage('Build') {
+            steps {
+                dir("${env.APP_DIR}") {
+                    sh '''
+                        echo "=== Installation des dependances ==="
+                        pip install --no-cache-dir -r requirements.txt --quiet
+                        echo "Build OK."
+                    '''
+                }
+            }
+        }
+
+        stage('Test') {
+            steps {
+                dir("${env.APP_DIR}") {
+                    sh '''
+                        echo "=== Execution des tests unitaires ==="
+                        python -m pytest test_app.py -v
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy') {
+            agent { label 'built-in' }
+            steps {
+                withCredentials([sshUserPrivateKey(
+                    credentialsId: 'vm-app-ssh-key',
+                    keyFileVariable: 'SSH_KEY'
+                )]) {
+                    sh '''
+                        echo "=== Deploiement sur vm-app (192.168.56.12) ==="
+
+                        scp -i "${SSH_KEY}" -o StrictHostKeyChecking=no -r \
+                            poc-app/ ${TARGET_USER}@${TARGET_IP}:/tmp/poc-app
+
+                        ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no \
+                            ${TARGET_USER}@${TARGET_IP} bash <<'REMOTE'
+                            cd /tmp/poc-app
+                            /opt/poc-app/venv/bin/pip install -r requirements.txt --quiet
+
+                            sudo tee /etc/systemd/system/poc-app.service > /dev/null <<'SERVICE'
+[Unit]
+Description=AAP POC Application
+After=network.target
+
+[Service]
+User=vagrant
+WorkingDirectory=/tmp/poc-app
+ExecStart=/opt/poc-app/venv/bin/python app.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+                            sudo systemctl daemon-reload
+                            sudo systemctl enable poc-app
+                            sudo systemctl restart poc-app
+                            echo "Application demarree."
+REMOTE
+                        echo "Deploiement termine."
+                    '''
+                }
+            }
+        }
+
+        stage('After-Deployment Test') {
+            agent { label 'built-in' }
+            steps {
+                sh '''
+                    echo "=== Test post-deploiement ==="
+                    sleep 3
+                    STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://192.168.56.12:5000/)
+                    if [ "$STATUS" = "200" ]; then
+                        echo "OK — Page d accueil repond HTTP 200."
+                    else
+                        echo "ECHEC — Code HTTP recu : $STATUS"
+                        exit 1
+                    fi
+                '''
+            }
+        }
+
+    }
+
+    post {
+        success {
+            withCredentials([string(credentialsId: 'discord-webhook', variable: 'WEBHOOK')]) {
+                sh """
+                    curl -s -X POST "\${WEBHOOK}" \\
+                        -H "Content-Type: application/json" \\
+                        -d '{
+                            "embeds": [{
+                                "title": "Pipeline SUCCESS",
+                                "description": "Build #${env.BUILD_NUMBER} termine avec succes.",
+                                "color": 3066993,
+                                "fields": [
+                                    {"name": "Job", "value": "${env.JOB_NAME}", "inline": true},
+                                    {"name": "App", "value": "http://192.168.56.12:5000", "inline": true}
+                                ]
+                            }]
+                        }'
+                """
+            }
+        }
+        failure {
+            withCredentials([string(credentialsId: 'discord-webhook', variable: 'WEBHOOK')]) {
+                sh """
+                    curl -s -X POST "\${WEBHOOK}" \\
+                        -H "Content-Type: application/json" \\
+                        -d '{
+                            "embeds": [{
+                                "title": "Pipeline FAILURE",
+                                "description": "Build #${env.BUILD_NUMBER} a echoue.",
+                                "color": 15158332,
+                                "fields": [
+                                    {"name": "Job", "value": "${env.JOB_NAME}", "inline": true},
+                                    {"name": "Logs", "value": "${env.BUILD_URL}console", "inline": true}
+                                ]
+                            }]
+                        }'
+                """
+            }
+        }
+    }
+}
