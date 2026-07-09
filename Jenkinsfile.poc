@@ -1,7 +1,6 @@
 pipeline {
     agent {
         docker {
-            label 'docker-agent'
             image 'python:3.11-slim'
             args '-u root'
         }
