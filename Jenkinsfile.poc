@@ -50,13 +50,13 @@ pipeline {
                         echo "=== Copie des fichiers vers vm-app ==="
                         scp ${SSH_OPTS} -r poc-app/ ${TARGET_USER}@${TARGET_IP}:/tmp/poc-app
 
-                        echo "=== Installation des dependances ==="
+                        echo "=== Creation du venv et installation des dependances ==="
                         ssh ${SSH_OPTS} ${TARGET_USER}@${TARGET_IP} \
-                            "/opt/poc-app/venv/bin/pip install -r /tmp/poc-app/requirements.txt --quiet"
+                            "python3 -m venv ~/poc-venv && ~/poc-venv/bin/pip install -r /tmp/poc-app/requirements.txt --quiet"
 
                         echo "=== Creation du service systemd ==="
                         ssh ${SSH_OPTS} ${TARGET_USER}@${TARGET_IP} \
-                            "printf '[Unit]\\nDescription=AAP POC Application\\nAfter=network.target\\n\\n[Service]\\nUser=vagrant\\nWorkingDirectory=/tmp/poc-app\\nExecStart=/opt/poc-app/venv/bin/python app.py\\nRestart=always\\n\\n[Install]\\nWantedBy=multi-user.target\\n' | sudo tee /etc/systemd/system/poc-app.service > /dev/null"
+                            "printf '[Unit]\\nDescription=AAP POC Application\\nAfter=network.target\\n\\n[Service]\\nUser=vagrant\\nWorkingDirectory=/tmp/poc-app\\nExecStart=/home/vagrant/poc-venv/bin/python app.py\\nRestart=always\\n\\n[Install]\\nWantedBy=multi-user.target\\n' | sudo tee /etc/systemd/system/poc-app.service > /dev/null"
 
                         echo "=== Demarrage du service ==="
                         ssh ${SSH_OPTS} ${TARGET_USER}@${TARGET_IP} \
